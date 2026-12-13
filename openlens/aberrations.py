@@ -42,6 +42,7 @@ from .constants import (
     QUALITY_GOOD_THRESHOLD,
     QUALITY_FAIR_THRESHOLD,
     WAVELENGTH_GREEN,
+    MM_TO_MICRONS,
     EPSILON,
     AIRY_DISK_FACTOR,
 )
@@ -159,11 +160,12 @@ class AberrationsCalculator:
         Args:
             object_distance_mm: Distance to object in mm. None uses the
                 target's setting; an unset target is at infinity (collimated).
-            field_angle_deg: Off-axis angle in degrees (for coma, astigmatism, distortion)
+            field_angle_deg: Off-axis angle in degrees for field metrics and system spot RMS.
             wavelength_nm: Wavelength in nm (for chromatic aberrations)
 
         Returns:
-            Dictionary with aberration values and optical parameters
+            Dictionary with aberration values and optical parameters. For optical systems,
+            ``spot_rms`` is the RMS radius about the spot centroid in micrometres.
         """
         # Handle backward compatibility for argument names
         field_angle = kwargs.get("field_angle", field_angle_deg)
@@ -248,6 +250,7 @@ class AberrationsCalculator:
         spot_rms = self._calculate_spot_rms(
             wavelength_nm=wavelength_nm,
             object_distance_mm=object_distance_mm,
+            field_angle_deg=field_angle_deg,
         )
 
         if self.is_system:
@@ -1102,8 +1105,9 @@ class AberrationsCalculator:
         self,
         wavelength_nm: float = WAVELENGTH_GREEN,
         object_distance_mm: Optional[float] = None,
+        field_angle_deg: float = 0.0,
     ) -> Optional[float]:
-        """Calculate RMS spot size using ray tracing (System only).
+        """Measure the field's radial RMS spot size in micrometres (system only).
 
         The measurement plane is the system's configured
         ``image_plane_x_mm`` when set; otherwise it is the paraxial focus for
@@ -1113,40 +1117,28 @@ class AberrationsCalculator:
             return 0
         try:
             from .analysis.paraxial import resolve_image_plane_x
-            from .ray_tracer import SystemRayTracer3D
+            from .analysis.spot_diagram import SpotDiagram
 
-            tracer = SystemRayTracer3D(self.target)
-
-            # Use trace_off_axis_rays for consistent bundle generation
-            rays = tracer.trace_off_axis_rays(
-                field_angle_deg=0.0,
-                num_rays=21,
-                object_distance_mm=object_distance_mm,
-            )
-
+            # A diagram can fall back to an arbitrary plotting plane when focus
+            # is undefined. A measured radius needs a detector or a real focus.
+            diagram = SpotDiagram(self.target)
             focus_x = resolve_image_plane_x(
                 self.target,
                 wavelength_nm,
-                tracer=tracer,
+                tracer=diagram.tracer,
                 object_distance_mm=object_distance_mm,
             )
             if focus_x is None:
                 return None
 
-            y_hits = []
-            for ray in rays:
-                if not ray.terminated and abs(ray.direction.x) > 1e-9:
-                    # Propagate to focus_x
-                    t = (focus_x - ray.origin.x) / ray.direction.x
-                    y_at_focus = ray.origin.y + t * ray.direction.y
-                    y_hits.append(y_at_focus)
-
-            if not y_hits:
-                return None
-
-            mean_y = sum(y_hits) / len(y_hits)
-            rms = math.sqrt(sum((y - mean_y) ** 2 for y in y_hits) / len(y_hits))
-            return rms * 1000  # convert to um
+            spot = diagram.trace_spot(
+                field_angle_y_deg=field_angle_deg,
+                wavelength_nm=wavelength_nm,
+                image_plane_x_mm=focus_x,
+                object_distance_mm=object_distance_mm,
+            )
+            radius = spot["rms_radius"]
+            return None if radius is None else radius * MM_TO_MICRONS
         except Exception as e:
             logger.warning("Spot RMS ray-trace failed: %s", e)
             return None

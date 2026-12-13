@@ -1,5 +1,6 @@
 import math
 import unittest
+from unittest.mock import patch
 
 from openlens.aberrations import AberrationsCalculator
 from openlens.analysis.spot_diagram import SpotDiagram
@@ -9,7 +10,7 @@ from openlens.optical_system import OpticalSystem, as_system
 from openlens.optimizer import MeritFunction, OptimizationTarget
 from openlens.tolerancing import MonteCarloAnalyzer
 
-from openlens.constants import WAVELENGTH_GREEN
+from openlens.constants import MM_TO_MICRONS, WAVELENGTH_F_LINE, WAVELENGTH_GREEN
 
 try:
     import numpy as np
@@ -150,6 +151,42 @@ class TestFiniteConjugateChangesResults(unittest.TestCase):
 
         self.assertTrue(np.any(np.isfinite(finite.W)))
         self.assertFalse(np.allclose(infinity.W, finite.W, equal_nan=True))
+
+
+class TestFieldSpotRms(unittest.TestCase):
+    def test_each_field_uses_its_own_radial_spot_size(self) -> None:
+        system = _singlet()
+        fields = [FieldPoint(0.0), FieldPoint(10.0, weight=3.0)]
+        result = AberrationsCalculator(system).calculate_fields(
+            fields, object_distance_mm=250.0, wavelength_nm=WAVELENGTH_F_LINE
+        )
+        on_axis, off_axis = [entry["metrics"]["spot_rms"] for entry in result["fields"]]
+        self.assertNotAlmostEqual(on_axis, off_axis)
+
+        spot = SpotDiagram(system).trace_spot(
+            field_angle_y_deg=10.0, object_distance_mm=250.0, wavelength_nm=WAVELENGTH_F_LINE
+        )
+        self.assertAlmostEqual(off_axis, spot["rms_radius"] * MM_TO_MICRONS)
+        self.assertAlmostEqual(result["aggregate"]["spot_rms"], (on_axis + 3 * off_axis) / 4)
+
+    def test_sagittal_blur_alone_has_a_nonzero_radius(self) -> None:
+        # A flat plate preserves the two launch heights. The centroid is at Z = 4 mm.
+        system = as_system(Lens(radius_of_curvature_1=0.0, radius_of_curvature_2=0.0))
+        system.image_plane_x_mm = 20.0
+        pupil = [(0.0, 2.0), (0.0, 6.0)]
+        with patch.object(SpotDiagram, "generate_hexapolar_grid", return_value=pupil):
+            radius = AberrationsCalculator(system)._calculate_spot_rms()
+        self.assertAlmostEqual(radius, 2.0 * MM_TO_MICRONS)
+
+    def test_one_ray_cannot_measure_a_spot(self) -> None:
+        system = _singlet()
+        system.add_lens(Lens(), air_gap_before=5.0)
+        system.set_aperture_stop(0, 1.0)
+        self.assertIsNone(AberrationsCalculator(system)._calculate_spot_rms())
+
+    def test_an_unresolved_image_plane_leaves_spot_rms_unavailable(self) -> None:
+        system = as_system(Lens(radius_of_curvature_1=0.0, radius_of_curvature_2=0.0))
+        self.assertIsNone(AberrationsCalculator(system)._calculate_spot_rms())
 
 
 class TestFieldAggregation(unittest.TestCase):

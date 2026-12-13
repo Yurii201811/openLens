@@ -92,6 +92,11 @@ reports:
 - Encircled-energy curves when requested.
 - Separate fans for field angles and wavelengths.
 
+For each field, the aberration calculator reports the system's ``spot_rms``
+in micrometres. It uses the spot diagram's ray intersections in both *y* and
+*z* to measure the RMS distance from their centroid. The radius is unavailable
+if there is no image plane or fewer than two rays reach it.
+
 RMS spot size is a geometric measure. It can be made very small by choosing a
 particular best-focus plane, so compare designs at a stated focus condition.
 It says nothing about diffraction once the spot approaches the Airy scale.
